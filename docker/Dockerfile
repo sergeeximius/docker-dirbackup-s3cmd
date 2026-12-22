@@ -1,17 +1,22 @@
-FROM xueshanf/awscli:latest
+FROM alpine:3.23
 
-# Labels.
-LABEL maintainer="serge.eximius@gmail.com" \
-    org.label-schema.schema-version="1.0" \
-    org.label-schema.name="ssedov/dirbackup-s3cmd" \
-    org.label-schema.description="Dockerized dir backup with copy to s3 storage." \
-    org.label-schema.url="https://github.com/sergeeximius/docker-dirbackup-s3cmd" \
-    org.label-schema.vcs-url="https://github.com/sergeeximius/docker-dirbackup-s3cmd" \
-    org.label-schema.vendor="Sergey Sedov" \
-    org.label-schema.docker.cmd="docker run -it ssedov/dirbackup-s3cmd:latest"
+ARG BUILD_DATE
+ARG VCS_REF
 
-RUN apk --no-cache add xz coreutils cifs-utils tar
+LABEL maintainer="Sergey Sedov <serge.eximius@gmail.com>" \
+      org.opencontainers.image.title="ssedov/dirbackup-s3cmd" \
+      org.opencontainers.image.description="Dockerized directory and CIFS backup to S3-compatible storage with optional age encryption and GFS rotation." \
+      org.opencontainers.image.url="https://github.com/sergeeximius/docker-dirbackup-s3cmd" \
+      org.opencontainers.image.source="https://github.com/sergeeximius/docker-dirbackup-s3cmd" \
+      org.opencontainers.image.authors="Sergey Sedov <serge.eximius@gmail.com>" \
+      org.opencontainers.image.vendor="Sergey Sedov" \
+      org.opencontainers.image.revision="$VCS_REF" \
+      org.opencontainers.image.created="$BUILD_DATE"
+
+RUN apk --no-cache add age bash coreutils gzip s3cmd cifs-utils tar xz
+
 COPY --chmod=755 entrypoint.sh /entrypoint.sh
+COPY --chmod=644 s3-common.sh /s3-common.sh
 COPY --chmod=600 .s3cfg_yandex /root/.s3cfg_yandex
 COPY --chmod=600 .s3cfg_selectel /root/.s3cfg_selectel
 

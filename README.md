@@ -4,40 +4,64 @@
 
 ---
 
-Create an archive from the /data (mounted volume) and send it to S3 (using s3cmd).
+Creates a compressed `tar` archive from `/data` (mounted volume or CIFS share), optionally encrypts it with [`age`](https://age-encryption.org/) public keys, uploads it to S3-compatible storage via `s3cmd`, and optionally applies GFS retention (7 daily / 4 weekly / 4 monthly).
 
-## Important notes
+Built on `alpine:3.23` (`s3cmd`, `age`, `tar`, `gzip`, `xz`, `cifs-utils`).
 
-Use [xueshanf/awscli](https://hub.docker.com/r/xueshanf/awscli:latest)
-
-## Usage
-
-### Build and push
-
-Edit APP_NAME and TAG in Makefile and run:
+## Build and test
 
 ```shell
-make build
+# Local single-arch build
+make build-local TAG=dev
+
+# Run unit + container stand tests
+make test
+
+# Multi-arch build & push (linux/amd64, linux/arm64)
+make build TAG=latest
 ```
 
 ## Usage examples
 
-### Example: Backup /data/web with rotation
+### Backup `/data/web` to Yandex Cloud / Selectel with rotation
 
 ```shell
 docker run --pull=always --rm -v /data/web:/data:ro \
   -e ROTATION=1 \
-  -e ROTATION_DRY_RUN=1 \
   -e BACKUP_NAME=files \
   -e S3_BUCKET=web-backup \
   -e S3_PATH=data \
-  -e S3_NAME_PREFIX=data \
-  -e S3_ACCESS_KEY='access_key' \
-  -e S3_SECRET_KEY='secret' \
-  ssedov/dirbackup-s3cmd:3.0
+  -e S3_NAME_PREFIX=srv1 \
+  -e S3_ACCESS_KEY='<access_key>' \
+  -e S3_SECRET_KEY='<secret_key>' \
+  ssedov/dirbackup-s3cmd:latest
 ```
 
-### Example: Backup CIFS \\192.168.1.254\Web-Files
+### Backup to custom S3-compatible storage (QuObjects / MinIO / Ceph) with `age` encryption
+
+```shell
+docker run --pull=always --rm -v /data/web:/data:ro \
+  -e BACKUP_NAME=files \
+  -e BACKUP_FORMAT=xz \
+  -e S3_PROVIDER=custom \
+  -e S3_ENDPOINT=https://s3.example.com \
+  -e S3_REGION=us-east-1 \
+  -e S3_BUCKET=app-backups \
+  -e S3_PATH=web \
+  -e S3_ACCESS_KEY='<access_key>' \
+  -e S3_SECRET_KEY='<secret_key>' \
+  -e AGE_RECIPIENTS='age1recipientone...,age1recipienttwo...' \
+  -e ROTATION=1 \
+  ssedov/dirbackup-s3cmd:latest
+```
+
+Decrypting and extracting a `.tar.xz.age` archive offline:
+
+```shell
+age -d -i /path/to/identity.key files_2026-03-31.tar.xz.age | tar -xJf -
+```
+
+### Backup CIFS share `\\192.168.1.254\Web-Files`
 
 ```shell
 docker run --pull=always --rm --privileged \
@@ -45,73 +69,75 @@ docker run --pull=always --rm --privileged \
   -e CIFS_HOST=192.168.1.254 \
   -e CIFS_SHARE=Web-Files \
   -e CIFS_USER=cifsuser \
-  -e CIFS_PASSWORD=cifspass \
+  -e CIFS_PASSWORD='<cifs_password>' \
   -e BACKUP_NAME=files \
   -e S3_BUCKET=web-backup \
   -e S3_NAME_PREFIX=data \
-  -e S3_ACCESS_KEY='access_key' \
-  -e S3_SECRET_KEY='secret' \
-  ssedov/dirbackup-s3cmd:3.0
+  -e S3_ACCESS_KEY='<access_key>' \
+  -e S3_SECRET_KEY='<secret_key>' \
+  ssedov/dirbackup-s3cmd:latest
 ```
 
 ## Environment variables
 
-The following environment variables allow you to control the configuration parameters:
+- `BACKUP_DIR`: Subdirectory inside `/data` to archive (default: `""` / root of `/data`).
+- `BACKUP_NAME`: Base name of the backup archive (default: `data`).
+- `BACKUP_EXCLUDE`: Comma-separated exclusion patterns without spaces (e.g. `cache,*.tmp`). `*.DS_Store` is always excluded.
+- `BACKUP_FORMAT`: Compression utility: `gzip` (`.tar.gz`, default) or `xz` (`.tar.xz`).
+- `ADD_TIME`: When `true`, appends `_HH-MM` to the date stamp (`YYYY-MM-DD_HH-MM`). Default: `false`.
+- `S3_BUCKET`: Required S3 bucket name (legacy alias `S3_BACKET` is also supported).
+- `S3_ACCESS_KEY`: Required S3 access key.
+- `S3_SECRET_KEY`: Required S3 secret key.
+- `S3_PROVIDER`: S3 provider preset: `yandex` (default), `selectel`, or `custom`. `yandex` and `selectel` upload with `--storage-class COLD`; `custom` omits storage class and uses path-style Signature v4.
+- `S3_ENDPOINT`: Required when `S3_PROVIDER=custom`. Endpoint URL or `host[:port]` (e.g. `https://s3.example.com` or `http://s3.local:9000`).
+- `S3_REGION`: S3 region for `S3_PROVIDER=custom` (default: `us-east-1`).
+- `S3_PATH`: Optional path prefix inside the bucket (leading/trailing slashes are normalized).
+- `S3_NAME_PREFIX`: Optional filename prefix (`<prefix>_<name>_...`).
+- `AGE_RECIPIENTS`: Optional comma- or whitespace-separated list of public `age1...` recipient keys. When set, the archive is encrypted before upload and uploaded with `.age` suffix. Private keys (`AGE-SECRET-KEY-...`) are rejected if present in the container environment.
+- `ROTATION`: Enables GFS retention cleanup when set (e.g. `ROTATION=1`). Disabled by default.
+- `ROTATION_DRY_RUN`: Logs `Will be passed:` / `Will be deleted:` without deleting objects from S3.
+- `BACKUP_SRC`: Backup source type: `local` (default) or `cifs`.
+- `CIFS_HOST`, `CIFS_SHARE`, `CIFS_USER`, `CIFS_PASSWORD`: Required when `BACKUP_SRC=cifs`.
+- `CIFS_DOMAIN`: Optional Active Directory / SMB domain when `BACKUP_SRC=cifs`.
 
-- `BACKUP_DIR`: Specifies the directory within the mounted volume that will be archived. By default, it will use the root directory '/'.
-- `BACKUP_NAME`: Sets the name of the backup archive. The default name is 'data'.
-- `BACKUP_EXCLUDE`: A comma-separated list of items to be excluded from the backup with no spaces. The default is an empty string.
-- `BACKUP_FORMAT`: Determines the archiving utility to be used. Options are either 'gzip' or 'xz'. The default format is 'gzip'.
-- `S3_BUCKET`: The required name for the bucket in S3 storage.
-- `S3_ACCESS_KEY`: The required S3 access key credential.
-- `S3_SECRET_KEY`: The required S3 secret key credential.
-- `S3_PATH`: Defines the path within the S3 bucket where the archive will be stored. It defaults to an empty string.
-- `S3_NAME_PREFIX`: Establishes a prefix for the archive name. The default is an empty string.
-- `S3_PROVIDER`: The S3 service is provided by either 'yandex' or 'selectel'. The default provider is 'yandex'.
-- `ROTATION`: Enables the rotation of archives. This is not set by default.
-- `ROTATION_DRY_RUN`: Outputs a notification about the intentions, but does not delete files from the storage. This is not set by default.
-- `BACKUP_SRC`: The data source for the backup process is provided by either 'cifs' for CIFS server sources or 'local' for local sources. The default provider is 'local'.
-- `CIFS_HOST`: The required hostname of the CIFS server. Use BACKUP_SRC=cifs then.
-- `CIFS_SHARE`: The required name of the CIFS share. Use BACKUP_SRC=cifs then.
-- `CIFS_USER`: The required user credential for accessing the CIFS share. Use BACKUP_SRC=cifs then.
-- `CIFS_PASSWORD`: The required password associated with the CIFS user account. Use BACKUP_SRC=cifs then.
-- `CIFS_DOMAIN`: The domain of the CIFS user, if applicable. Optional, use BACKUP_SRC=cifs then.
+## Rotation Policy (7d / 4w / 4m)
 
-## Rotation Policy Description
+Retention rules are evaluated as an independent union for the matching `<prefix><name>_*` series only (unrelated files in the same bucket/folder are never touched):
 
-The rotation policy ensures that the archives are maintained as follows:
+- **Daily**: all archives from the last 7 calendar days (including today).
+- **Weekly**: the latest archive in each of the last 4 ISO weeks (`%G-W%V`, including current week).
+- **Monthly**: the latest archive in each of the last 4 calendar months (including current month).
 
-- Daily archives for the last 7 days, including the current day, are preserved when available.
-- Weekly archives for the last 4 weeks, including the current week. The policy retains the latest available archive created during that week.
-- Monthly archives for the last 4 months, including the current month. The policy retains the latest available archive created in that month.
+---
 
-# Russian
+# Русский
 
 ## Описание переменных
 
-- `BACKUP_DIR`: Каталог внутри подключаемого каталога который будет архивирован, по умолчанию ‘/’.
-- `BACKUP_NAME`: Имя архива, по умолчанию 'data'.
-- `BACKUP_EXCLUDE`: Список исключений из архива, через запятую, без пробелов, по умолчанию ''.
-- `BACKUP_FORMAT`: Архиватор, может быть gzip или xz, по умолчанию 'gzip'.
-- `S3_BUCKET`: Имя бакета в хранилище S3, требуется обязательно.
-- `S3_ACCESS_KEY`: S3 access key, требуется обязательно.
-- `S3_SECRET_KEY:` S3 secret key, требуется обязательно.
-- `S3_PATH`: Путь к архиву в бакете S3, по умолчанию ‘’.
-- `S3_NAME_PREFIX`: Префикс имени архива, по умолчанию ''.
-- `S3_PROVIDER`: Провайдер S3, может быть 'yandex' или 'selectel', по умолчанию 'yandex'.
-- `ROTATION`: Включает ротацию архивов, по умолчанию не задано.
-- `ROTATION_DRY_RUN`: Выводит уведомление о намерениях, но не удаляет файлы из хранилища, по умолчанию не задано.
-- `BACKUP_SRC`: Источник данных для резервного копирования, может быть 'cifs' или 'local', по умолчанию 'local'
-- `CIFS_HOST`: Имя сервера CIFS, требуется обязательно, если BACKUP_SRC=cifs
-- `CIFS_SHARE`: Имя каталога CIFS, требуется обязательно, если BACKUP_SRC=cifs
-- `CIFS_USER`: Имя пользователя CIFS, требуется обязательно, если BACKUP_SRC=cifs
-- `CIFS_PASSWORD`: Пароль пользователя CIFS, требуется обязательно, если BACKUP_SRC=cifs
-- `CIFS_DOMAIN`: Домен пользователя CIFS, может быть установлено, если BACKUP_SRC=cifs, по умолчанию не задано.
+- `BACKUP_DIR`: Подкаталог внутри `/data` для архивации, по умолчанию корень `/data`.
+- `BACKUP_NAME`: Базовое имя архива, по умолчанию `data`.
+- `BACKUP_EXCLUDE`: Список исключений через запятую без пробелов (например `cache,*.tmp`). `*.DS_Store` исключается всегда.
+- `BACKUP_FORMAT`: Сжатие архива: `gzip` (`.tar.gz`, по умолчанию) или `xz` (`.tar.xz`).
+- `ADD_TIME`: При `true` добавляет время `_HH-MM` к дате в имени файла. По умолчанию `false`.
+- `S3_BUCKET`: Имя бакета S3 (обязательно; старое имя `S3_BACKET` также поддерживается для обратной совместимости).
+- `S3_ACCESS_KEY`: Ключ доступа S3 (обязательно).
+- `S3_SECRET_KEY`: Секретный ключ S3 (обязательно).
+- `S3_PROVIDER`: Провайдер S3: `yandex` (по умолчанию), `selectel` или `custom`. Для `yandex` и `selectel` используется `--storage-class COLD`; для `custom` класс хранения не передается, включаются адресация path-style и подпись v4.
+- `S3_ENDPOINT`: Адрес S3-шлюза, обязателен при `S3_PROVIDER=custom` (например `https://s3.example.com` или `http://s3.local:9000`).
+- `S3_REGION`: Регион подписи для `S3_PROVIDER=custom`, по умолчанию `us-east-1`.
+- `S3_PATH`: Подкаталог внутри бакета S3 (начальные и конечные `/` нормализуются).
+- `S3_NAME_PREFIX`: Префикс имени файла архива, по умолчанию пусто.
+- `AGE_RECIPIENTS`: Список публичных ключей получателей `age1...` (через запятую или пробел). Если задан, архив перед отправкой шифруется на все указанные ключи и получает суффикс `.age`. Передача закрытых ключей `AGE-SECRET-KEY-...` в окружение контейнера блокируется.
+- `ROTATION`: Включает ротацию архивов (например `ROTATION=1`), по умолчанию выключено.
+- `ROTATION_DRY_RUN`: Режим проверки ротации без удаления объектов из S3 (`Will be passed:` / `Will be deleted:`).
+- `BACKUP_SRC`: Источник данных: `local` (по умолчанию) или `cifs`.
+- `CIFS_HOST`, `CIFS_SHARE`, `CIFS_USER`, `CIFS_PASSWORD`: Обязательные параметры при `BACKUP_SRC=cifs`.
+- `CIFS_DOMAIN`: Домен пользователя CIFS (необязательно).
 
-## Описание ротации
+## Политика ротации (7д / 4н / 4м)
 
-Всегда остаются архивы:
+Правила вычисляются независимо (объединение множеств) строго для серии `<префикс><имя>_*`, соседние файлы в бакете не затрагиваются:
 
-- Ежедневные за 7 последних дней, включая текущий при их наличии.
-- Еженедельные за 4 последние недели, включая текущую. Остается последний из наличия архив сделанный на той неделе.
-- Ежемесячные за последние 4 месяца, включая текущий. Остается последний из наличия архив сделанный в том месяце.
+- **Ежедневные**: все архивы за последние 7 календарных дней, включая текущий.
+- **Еженедельные**: самый свежий архив за каждую из 4 последних ISO-недель, включая текущую.
+- **Ежемесячные**: самый свежий архив за каждый из 4 последних календарных месяцев, включая текущий.
