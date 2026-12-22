@@ -130,7 +130,7 @@ function get_files_to_pass() {
     echo "${to_pass[@]}"
 }
 
-tar "${exclude_params[@]}" -cf /${backup_name}_${postfix} data${backup_dir}
+tar --no-xattrs "${exclude_params[@]}" -cf /${backup_name}_${postfix} data${backup_dir}
 
 $backup_bin /${backup_name}_${postfix}
 s3cmd --storage-class COLD put /${backup_name}_${postfix}${backup_ext} s3://${S3_BUCKET}${s3_path}/${s3_name_prefix}${backup_name}_${postfix}${backup_ext}
